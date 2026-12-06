@@ -1,11 +1,11 @@
 # API self-review: RAMDeckApp
 
-RAMDeck was written on Linux, so `Sources/RAMDeckApp` has **never been compiled**. This file lists every Darwin,
-Mach, AppKit, SwiftUI and ServiceManagement API the app target uses, with the signature as Swift imports it and
-why I believe the call is correct. It's meant to make the first macOS build fast to check and fast to fix.
+This review records the Darwin, Mach, AppKit, SwiftUI and ServiceManagement APIs used by RAMDeck,
+including their Swift signatures and the behavior the app expects. RAMDeck has since built and run
+on Apple silicon. The live checks confirmed wallpaper blur, Option-drag, and the ring changing from
+amber to green as memory pressure returned to normal.
 
-Confidence: **High** means a long-standing, widely used API whose Swift signature I'm sure of. **Medium** means
-the API is real and current, but there's a specific detail worth checking on the first build or run.
+**High** indicates confidence in the API signature and usage. **Medium** flags a runtime detail worth checking.
 
 ## Darwin / Mach (`DarwinMemorySource.swift`)
 
@@ -50,7 +50,7 @@ the system totals.
 | `orderFrontRegardless()`, `orderOut(_:)`, `setFrameTopLeftPoint(_:)`, `frame` | `PanelController` | `orderFrontRegardless` shows the panel without activating the app. | High |
 | `NSWindow.didMoveNotification`, `NSApplication.didChangeScreenParametersNotification` | `PanelController` | Selector-based observers on an `NSObject` subclass, which avoids closure-isolation issues. | High |
 | `NSWorkspace.shared.notificationCenter` + `screensDidSleepNotification` / `screensDidWakeNotification` | `PanelController` | Workspace notifications are only posted on the workspace's own center, which is the one used. | High |
-| `NSEvent.addGlobalMonitorForEvents(matching:handler:)` / `addLocalMonitorForEvents(matching:handler:)` | `PanelController` | Return `Any?`. Handlers are `(NSEvent) -> Void` and `(NSEvent) -> NSEvent?`, called on the main thread, so `MainActor.assumeIsolated` is safe. | Medium: whether **global** `.flagsChanged` monitoring needs Accessibility permission on current macOS is the main open question (see README). |
+| `NSEvent.addGlobalMonitorForEvents(matching:handler:)` / `addLocalMonitorForEvents(matching:handler:)` | `PanelController` | Return `Any?`. Handlers are `(NSEvent) -> Void` and `(NSEvent) -> NSEvent?`, called on the main thread, so `MainActor.assumeIsolated` is safe. | Medium: Option-drag worked on the Mac tested. Global keyboard monitoring can depend on macOS Accessibility permissions. |
 | `NSEvent.modifierFlags` (class property), `.contains(.option)` | `PanelController` | Current modifier state, used when the lock is toggled. | High |
 | `NSScreen.main`, `NSScreen.screens`, `visibleFrame` | `PanelController` | Used to place the panel and to recover it after a display is unplugged. | High |
 | `NSHostingView(rootView:)` | `PanelController` | SwiftUI → AppKit bridge. Used as-is, not subclassed, so no override questions. | High |
@@ -82,7 +82,7 @@ the system totals.
 | `ObservableObject`, `@Published`, `@ObservedObject` | macOS 10.15. Chosen over `@Observable` (macOS 14) to keep macOS 13 support. |
 | `@Environment(\.accessibilityReduceMotion)` | macOS 10.15. Turns the spring animation off. |
 | `.background { }`, `.overlay { }` (view-builder forms) | macOS 12 |
-| `Shape.fill(.ultraThinMaterial)` | macOS 12. **Medium** confidence on the *look*: see README for the behind-window blur question. |
+| `Shape.fill(.ultraThinMaterial)` | macOS 12. Wallpaper blur was visible in the macOS check. |
 | `RoundedRectangle(cornerRadius:style: .continuous)`, `.strokeBorder(_:lineWidth:)`, `Circle().trim(from:to:)`, `StrokeStyle(lineWidth:lineCap:)` | macOS 10.15 |
 | `.fontDesign(.rounded)` | macOS 13. Every `Text` also gets an explicit `.system(size:weight:design: .rounded)` through `Font.rounded`. |
 | `.monospacedDigit()` on `View` | macOS 12 |

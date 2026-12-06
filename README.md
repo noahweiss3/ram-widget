@@ -7,9 +7,6 @@ memory use and how much is **available**. Below it are the eight hungriest apps 
 helper process folded into the app it belongs to: all of Chrome's renderers count as "Google Chrome",
 and VS Code's plugin hosts count as "Visual Studio Code". A small footer shows swap, compressed and cached memory.
 
-![RAMDeck on the desktop](docs/screenshot.png)
-<!-- Screenshot placeholder: run `RAMDeck --demo` on a Mac, capture the widget, save it as docs/screenshot.png. -->
-
 ## What it shows
 
 | Area | Contents |
@@ -36,6 +33,17 @@ cd ram-widget
 
 swift build -c release          # builds .build/release/RAMDeck
 swift test                      # runs the RAMCore unit tests
+```
+
+If `swift test` reports that it cannot find `Testing` with the standalone Apple Command Line Tools,
+point Swift at the framework and runtime bundled with the tools:
+
+```sh
+RAMDECK_CLT=/Library/Developer/CommandLineTools/Library/Developer
+swift test \
+  -Xswiftc -F -Xswiftc "$RAMDECK_CLT/Frameworks" \
+  -Xlinker -rpath -Xlinker "$RAMDECK_CLT/Frameworks" \
+  -Xlinker -rpath -Xlinker "$RAMDECK_CLT/usr/lib"
 ```
 
 ### Making the .app
@@ -106,28 +114,12 @@ docs/API-REVIEW.md  every Darwin/AppKit call used, and why its signature is beli
 RAMCore builds and tests on Linux as well as macOS (`swift build && swift test`). On Linux the `RAMDeck`
 executable builds as a stub that prints a message.
 
-## Unverified on Linux
+## Verified on macOS
 
-RAMDeck was written on Linux, where AppKit, SwiftUI and the Darwin kernel APIs don't exist. RAMCore and its tests
-were built and run on Linux; nothing in `Sources/RAMDeckApp` has been compiled for macOS or run on a Mac yet.
-Specifically:
+RAMDeck has been built, packaged, and run on an Apple silicon Mac. The widget supports wallpaper
+blur and Option-drag, and the ring changed from amber to green as macOS memory pressure returned
+to normal. All 46 RAMCore tests passed using the standalone Command Line Tools.
 
-- **The macOS app target has never been compiled.** Every file in `Sources/RAMDeckApp` sits inside `#if os(macOS)`,
-  so on Linux the compiler skips it. The API calls were checked by hand against Apple's headers and documentation
-  (see [docs/API-REVIEW.md](docs/API-REVIEW.md)), but expect a first build on a Mac to need small fixes. Strict
-  concurrency differences between SDK versions are the most likely source; the package uses Swift 5 language mode to keep those to warnings.
-- **`DarwinMemorySource` has never run.** Footprint values, the pid-list sizing and the page-size math are untested
-  against a real kernel. In particular, `proc_pid_rusage` is expected to fail (EPERM) for processes owned by other users
-  and most root daemons, so `kernel_task`, `WindowServer` and similar won't appear in the app list when RAMDeck runs as
-  a normal user. They are still counted in the system totals and the ring.
-- **The window behaviour is untested:** desktop-level placement, staying put across Spaces and Mission Control, click-through,
-  and Option-drag. One open question: whether a global `.flagsChanged` monitor fires without Accessibility permission on
-  current macOS. If Option-drag does nothing, granting RAMDeck Accessibility access in System Settings › Privacy & Security
-  should fix it.
-- **The look is unverified.** It's untested whether `.ultraThinMaterial` blurs the wallpaper behind a transparent
-  desktop-level panel (if it shows flat grey, swap in an `NSVisualEffectView` with `.behindWindow` blending), and the
-  spacing, light/dark colors, icon rendering and spring animations have never been seen on screen. There is no real screenshot yet.
-- **Launch at Login (`SMAppService.mainApp`)** has not been exercised, and it needs the bundled `.app`, ideally in `/Applications`.
-- **`scripts/bundle.sh`** has only been syntax-checked (`bash -n`). It has not run `swift build`, `codesign` or `plutil` on a Mac.
-- **Swift Testing on macOS:** the tests use Swift Testing (`import Testing`). They pass on Linux with Swift 6.4.3;
-  on macOS they need Xcode 16+ or the Swift 6 Command Line Tools.
+## License
+
+RAMDeck is available under the [MIT License](LICENSE).
