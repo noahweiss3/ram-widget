@@ -4,7 +4,7 @@ import AppKit
 /// A borderless, transparent panel that lives just above the desktop icons.
 ///
 /// It never becomes key or main, never activates the app, appears on every Space,
-/// stays put in Mission Control, and lets clicks pass through unless the user is dragging it.
+/// stays put in Mission Control, and accepts clicks on its controls or for Option-drag.
 final class DesktopPanel: NSPanel {
     // Never take keyboard focus away from the app the user is working in.
     override var canBecomeKey: Bool { false }
@@ -26,6 +26,7 @@ final class DesktopPanel: NSPanel {
         panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         panel.ignoresMouseEvents = true
+        panel.acceptsMouseMovedEvents = true
         panel.hidesOnDeactivate = false      // NSPanel defaults to true
         panel.isReleasedWhenClosed = false
         panel.isMovable = true
@@ -34,10 +35,15 @@ final class DesktopPanel: NSPanel {
     }
 }
 
-/// Transparent view laid over the SwiftUI content. When the panel accepts mouse events
-/// (Option held), a click anywhere on the card starts a native window drag.
+/// Buttons in the desktop panel respond even while another app has keyboard focus.
+final class WidgetControlButton: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// Transparent overlay enabled while Option is held for native window dragging.
 final class DragHandleView: NSView {
     override func mouseDown(with event: NSEvent) {
+        guard event.modifierFlags.contains(.option), !Preferences.isPositionLocked else { return }
         window?.performDrag(with: event)
     }
 

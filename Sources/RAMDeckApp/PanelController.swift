@@ -6,11 +6,17 @@ import SwiftUI
 @MainActor
 final class PanelController: NSObject {
     let panel: DesktopPanel
+    let settingsButton = WidgetControlButton(frame: .zero)
+    private let appearanceButton = WidgetControlButton(frame: .zero)
+    private let breakdownButton = WidgetControlButton(frame: .zero)
+    private let dragHandle = DragHandleView(frame: .zero)
     private let model: WidgetModel
-    private var globalFlagsMonitor: Any?
-    private var localFlagsMonitor: Any?
+    private var appearanceSettings: AppearanceSettingsController?
+    private var globalMouseMonitor: Any?
+    private var localMouseMonitor: Any?
 
     private(set) var isVisible = false
+    var onVisibilityChanged: ((Bool) -> Void)?
 
     var isPositionLocked: Bool {
         get { Preferences.isPositionLocked }
@@ -22,17 +28,25 @@ final class PanelController: NSObject {
 
     init(model: WidgetModel) {
         self.model = model
-        panel = DesktopPanel.make(size: Layout.windowSize)
+        let size = Layout.windowSize(appearance: model.appearance, isBreakdownExpanded: model.isBreakdownExpanded)
+        panel = DesktopPanel.make(size: size)
         super.init()
 
-        // SwiftUI content with a transparent drag handle on top of it.
-        let container = NSView(frame: NSRect(origin: .zero, size: Layout.windowSize))
+        let container = NSView(frame: NSRect(origin: .zero, size: size))
         let hosting = NSHostingView(rootView: WidgetView(model: model))
         hosting.frame = container.bounds
         hosting.autoresizingMask = [.width, .height]
-        let dragHandle = DragHandleView(frame: container.bounds)
+        dragHandle.frame = container.bounds
         dragHandle.autoresizingMask = [.width, .height]
+        dragHandle.isHidden = true
         container.addSubview(hosting)
+        configureHeaderButton(settingsButton, in: container, column: 1,
+                              symbol: "ellipsis", label: "Widget Actions", identifier: "widget-settings")
+        configureHeaderButton(appearanceButton, in: container, column: 0,
+                              symbol: "gearshape", label: "Appearance Settings", identifier: "widget-appearance")
+        appearanceButton.target = self
+        appearanceButton.action = #selector(showAppearanceSettings)
+        configureBreakdownButton(in: container)
         container.addSubview(dragHandle)
         panel.contentView = container
 
@@ -50,36 +64,133 @@ final class PanelController: NSObject {
                               name: NSWorkspace.screensDidSleepNotification, object: nil)
         workspace.addObserver(self, selector: #selector(screensDidWake(_:)),
                               name: NSWorkspace.screensDidWakeNotification, object: nil)
-
-        installModifierMonitors()
     }
 
     // MARK: Visibility
 
     func show() {
+        guard !isVisible else { return }
         isVisible = true
         Preferences.isWidgetVisible = true
         panel.orderFrontRegardless()     // shows the panel without activating RAMDeck
+        installMouseMonitors()
+        updateInteractivity(modifiers: NSEvent.modifierFlags)
         model.start()
+        onVisibilityChanged?(true)
     }
 
     func hide() {
         isVisible = false
         Preferences.isWidgetVisible = false
         panel.orderOut(nil)
-        model.stop()                     // a hidden widget costs nothing
+        stop()
+        onVisibilityChanged?(false)
     }
 
-    // MARK: Option-to-drag
+    func stop() {
+        appearanceSettings?.close()
+        if let globalMouseMonitor { NSEvent.removeMonitor(globalMouseMonitor) }
+        if let localMouseMonitor { NSEvent.removeMonitor(localMouseMonitor) }
+        globalMouseMonitor = nil
+        localMouseMonitor = nil
+        panel.ignoresMouseEvents = true
+        dragHandle.isHidden = true
+        model.isMovable = false
+        model.stop()
+    }
 
-    /// Option is a modifier, so `.flagsChanged` is the only event we listen for: it fires
-    /// when a modifier key goes up or down and never for ordinary typing.
-    private func installModifierMonitors() {
-        globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+    // MARK: Mouse interaction
+
+    private func configureHeaderButton(_ button: WidgetControlButton, in container: NSView, column: CGFloat,
+                                       symbol: String, label: String, identifier: String) {
+        let size: CGFloat = 24
+        let rightInset = Layout.shadowMargin + 10
+        let topInset = Layout.shadowMargin + Layout.cardPadding
+        button.frame = NSRect(x: container.bounds.maxX - rightInset - size - column * (size + 2),
+                              y: container.bounds.maxY - topInset - size,
+                              width: size, height: size)
+        button.autoresizingMask = [.minXMargin, .minYMargin]
+        button.isBordered = false
+        button.imagePosition = .imageOnly
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+        button.contentTintColor = .secondaryLabelColor
+        button.toolTip = label
+        button.setAccessibilityLabel(label)
+        button.setAccessibilityIdentifier(identifier)
+        container.addSubview(button)
+    }
+
+    @objc private func showAppearanceSettings() {
+        if appearanceSettings == nil {
+            appearanceSettings = AppearanceSettingsController { [weak self] appearance in
+                guard let self else { return }
+                model.updateAppearance(appearance)
+                resizeToFitWidget()
+            }
+        }
+        appearanceSettings?.show(appearance: model.appearance, alongside: panel)
+    }
+
+    private func configureBreakdownButton(in container: NSView) {
+        breakdownButton.frame = NSRect(x: Layout.shadowMargin + Layout.cardPadding,
+                                       y: 0,
+                                       width: Layout.cardWidth - Layout.cardPadding * 2,
+                                       height: Layout.disclosureHeight)
+        breakdownButton.autoresizingMask = [.width, .minYMargin]
+        breakdownButton.title = "Memory Breakdown"
+        breakdownButton.font = .systemFont(ofSize: 12, weight: .semibold)
+        breakdownButton.alignment = .left
+        breakdownButton.isBordered = false
+        breakdownButton.imagePosition = .imageLeading
+        breakdownButton.contentTintColor = .secondaryLabelColor
+        breakdownButton.setAccessibilityLabel(breakdownButton.title)
+        breakdownButton.setAccessibilityIdentifier("memory-breakdown")
+        breakdownButton.setAccessibilityRole(.disclosureTriangle)
+        breakdownButton.target = self
+        breakdownButton.action = #selector(toggleMemoryBreakdown)
+        container.addSubview(breakdownButton)
+        updateBreakdownButton()
+    }
+
+    private func updateBreakdownButton() {
+        if let container = breakdownButton.superview {
+            var frame = breakdownButton.frame
+            frame.origin.y = container.bounds.maxY - Layout.disclosureTop(appearance: model.appearance)
+                - Layout.disclosureHeight
+            breakdownButton.frame = frame
+        }
+        let expanded = model.isBreakdownExpanded
+        breakdownButton.image = NSImage(systemSymbolName: expanded ? "chevron.down" : "chevron.right",
+                                        accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+        breakdownButton.setAccessibilityValue(NSNumber(value: expanded))
+        breakdownButton.setAccessibilityExpanded(expanded)
+    }
+
+    @objc private func toggleMemoryBreakdown() {
+        model.isBreakdownExpanded.toggle()
+        resizeToFitWidget()
+    }
+
+    private func resizeToFitWidget() {
+        let frame = panel.frame
+        let size = Layout.windowSize(appearance: model.appearance, isBreakdownExpanded: model.isBreakdownExpanded)
+        if frame.size != size {
+            let origin = NSPoint(x: frame.minX, y: frame.maxY - size.height)
+            panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        }
+        updateBreakdownButton()
+        updateInteractivity(modifiers: NSEvent.modifierFlags)
+    }
+
+    private func installMouseMonitors() {
+        let events: NSEvent.EventTypeMask = [.flagsChanged, .mouseMoved]
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: events) { [weak self] event in
             let flags = event.modifierFlags
             MainActor.assumeIsolated { self?.updateInteractivity(modifiers: flags) }
         }
-        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
             let flags = event.modifierFlags
             MainActor.assumeIsolated { self?.updateInteractivity(modifiers: flags) }
             return event
@@ -88,14 +199,27 @@ final class PanelController: NSObject {
 
     private func updateInteractivity(modifiers: NSEvent.ModifierFlags) {
         let movable = isVisible && !isPositionLocked && modifiers.contains(.option)
-        panel.ignoresMouseEvents = !movable
+        let ignoresMouseEvents = !(movable || (isVisible && pointerIsOverControl))
+        if panel.ignoresMouseEvents != ignoresMouseEvents { panel.ignoresMouseEvents = ignoresMouseEvents }
+        if dragHandle.isHidden == movable { dragHandle.isHidden = !movable }
         if model.isMovable != movable { model.isMovable = movable }
+    }
+
+    private var pointerIsOverControl: Bool {
+        let pointer = NSEvent.mouseLocation
+        guard panel.frame.contains(pointer) else { return false }
+        let windowPoint = panel.convertPoint(fromScreen: pointer)
+        return panel.contentView?.subviews.contains { view in
+            guard let button = view as? WidgetControlButton, button.isEnabled, !button.isHidden else { return false }
+            return button.bounds.contains(button.convert(windowPoint, from: nil))
+        } ?? false
     }
 
     // MARK: Position
 
     @objc private func panelDidMove(_ notification: Notification) {
         Preferences.widgetTopLeft = NSPoint(x: panel.frame.minX, y: panel.frame.maxY)
+        updateInteractivity(modifiers: NSEvent.modifierFlags)
     }
 
     @objc private func screensChanged(_ notification: Notification) {
@@ -122,7 +246,7 @@ final class PanelController: NSObject {
     private func moveToDefaultPosition() {
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let visible = screen.visibleFrame
-        let topLeft = NSPoint(x: visible.maxX - Layout.windowSize.width - 8, y: visible.maxY - 8)
+        let topLeft = NSPoint(x: visible.maxX - Layout.windowWidth - 8, y: visible.maxY - 8)
         panel.setFrameTopLeftPoint(topLeft)
     }
 

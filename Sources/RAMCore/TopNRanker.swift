@@ -23,6 +23,19 @@ public struct RankedApps: Equatable, Sendable {
 
     public static let empty = RankedApps(top: [], other: nil)
 
+    /// Keeps the first `limit` rows and folds the remaining apps into Other.
+    public func limited(to limit: Int) -> RankedApps {
+        let count = max(0, limit)
+        guard count < top.count else { return self }
+        let remainder = top.dropFirst(count)
+        let bytes = remainder.reduce(other?.footprintBytes ?? 0) { $0.addingSaturating($1.footprintBytes) }
+        let (appCount, overflow) = (other?.appCount ?? 0).addingReportingOverflow(remainder.count)
+        let bucket = bytes > 0 || other != nil
+            ? OtherBucket(footprintBytes: bytes, appCount: overflow ? .max : appCount)
+            : nil
+        return RankedApps(top: Array(top.prefix(count)), other: bucket)
+    }
+
     /// The largest single row, used to scale the bars so the biggest one fills the track.
     public var largestRowBytes: UInt64 {
         max(top.first?.footprintBytes ?? 0, other?.footprintBytes ?? 0)
@@ -49,15 +62,6 @@ public struct TopNRanker: Sendable {
     }
 
     public func rank(_ groups: [AppGroup]) -> RankedApps {
-        let sorted = groups.sorted(by: AppGroup.rankedBefore)
-        let count = max(0, limit)   // `limit` is a var; never trust it to stay non-negative
-        let top = Array(sorted.prefix(count))
-        let rest = sorted.dropFirst(count)
-
-        let restBytes = rest.reduce(UInt64(0)) { $0.addingSaturating($1.footprintBytes) }
-        let other = (rest.isEmpty || restBytes == 0)
-            ? nil
-            : OtherBucket(footprintBytes: restBytes, appCount: rest.count)
-        return RankedApps(top: top, other: other)
+        RankedApps(top: groups.sorted(by: AppGroup.rankedBefore), other: nil).limited(to: limit)
     }
 }

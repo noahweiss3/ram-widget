@@ -2,17 +2,24 @@
 import Foundation
 import RAMCore
 
-/// What the SwiftUI view observes. Updated on the main thread at most every 2 seconds,
-/// and only when the numbers actually changed.
+/// Makes memory samples and immediate appearance changes observable by the SwiftUI view.
 @MainActor
 final class WidgetModel: ObservableObject {
     @Published private(set) var snapshot: MemorySnapshot?
+    @Published private(set) var appearance: WidgetAppearance
+    @Published var isBreakdownExpanded = true
     /// True while Option is held and the position is unlocked: the card shows a faint outline.
     @Published var isMovable = false
 
     private let sampler: MemorySampler
+    private let defaults: UserDefaults
+    private var latestSnapshot: MemorySnapshot?
 
-    init(source: MemorySource, builder: SnapshotBuilder = SnapshotBuilder()) {
+    init(source: MemorySource,
+         builder: SnapshotBuilder = SnapshotBuilder(ranker: TopNRanker(limit: WidgetAppearance.appCountRange.upperBound)),
+         defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        appearance = Preferences.loadAppearance(from: defaults)
         sampler = MemorySampler(source: source, builder: builder)
         // Called on the sampler's background queue; hop to the main actor to publish.
         // (`model` is a `let`, so the @Sendable Task closure captures no mutable state.)
@@ -25,7 +32,21 @@ final class WidgetModel: ObservableObject {
     func start() { sampler.start() }
     func stop() { sampler.stop() }
 
+    func updateAppearance(_ new: WidgetAppearance) {
+        Preferences.saveAppearance(new, to: defaults)
+        guard appearance != new else { return }
+        appearance = new
+        publishLatestSnapshot()
+    }
+
     private func apply(_ new: MemorySnapshot) {
+        latestSnapshot = new
+        publishLatestSnapshot()
+    }
+
+    private func publishLatestSnapshot() {
+        guard var new = latestSnapshot else { return }
+        new.apps = new.apps.limited(to: appearance.appCount)
         // Skipping identical snapshots means SwiftUI does no work at all when nothing moved.
         if snapshot != new { snapshot = new }
     }

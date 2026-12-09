@@ -2,46 +2,96 @@
 import SwiftUI
 import RAMCore
 
-/// The whole widget: a frosted card with the ring, the app list and a quiet footer.
+/// The frosted card with the selected memory chart and its optional breakdown.
 struct WidgetView: View {
     @ObservedObject var model: WidgetModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let size = Layout.windowSize(appearance: model.appearance, isBreakdownExpanded: model.isBreakdownExpanded)
         card
+            .frame(width: Layout.cardWidth, height: size.height - 2 * Layout.shadowMargin, alignment: .top)
+            .background {
+                RoundedRectangle(cornerRadius: Layout.cornerRadius, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .shadow(color: .black.opacity(0.12), radius: 16, x: 0, y: 6)
+            }
+            .overlay {
+                // The edge brightens when the card can be dragged with Option.
+                RoundedRectangle(cornerRadius: Layout.cornerRadius, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(model.isMovable ? 0.28 : 0.07),
+                                  lineWidth: model.isMovable ? 1 : 0.5)
+            }
+            .animation(.easeInOut(duration: 0.2), value: model.isMovable)
             .padding(Layout.shadowMargin)
-            .frame(width: Layout.windowSize.width, height: Layout.windowSize.height, alignment: .top)
+            .frame(width: size.width, height: size.height, alignment: .top)
     }
 
     private var card: some View {
-        VStack(spacing: 20) {
-            if let snapshot = model.snapshot {
-                RingGauge(summary: snapshot.summary, pressure: snapshot.pressure)
-                AppList(apps: snapshot.apps, tint: Palette.color(for: snapshot.pressure.colorRole))
-                Divider().opacity(0.5)
+        VStack(spacing: 0) {
+            header
+                .padding(.bottom, Layout.headerSpacing)
+
+            Group {
+                if let snapshot = model.snapshot {
+                    summary(for: snapshot)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: Layout.summaryHeight(appearance: model.appearance))
+            .padding(.bottom, Layout.summarySpacing)
+
+            // PanelController places the native button here so it can accept the first click.
+            Color.clear
+                .frame(height: Layout.disclosureHeight)
+                .overlay(alignment: .top) { CardRule() }
+                .accessibilityHidden(true)
+
+            if model.isBreakdownExpanded, let snapshot = model.snapshot {
+                AppList(apps: snapshot.apps, appearance: model.appearance,
+                        tint: Palette.color(for: snapshot.pressure.colorRole))
+                    .padding(.top, Layout.breakdownSpacing)
+            }
+
+            if model.appearance.showsFooterStats, let snapshot = model.snapshot {
                 FooterStats(summary: snapshot.summary)
-            } else {
-                ProgressView()
-                    .controlSize(.small)
-                    .frame(maxWidth: .infinity, minHeight: 160)
+                    .padding(.top, 6)
+                    .frame(height: Layout.footerHeight)
+                    .overlay(alignment: .top) { CardRule().padding(.top, 4) }
             }
         }
-        .padding(20)
-        .frame(width: Layout.cardWidth)
-        .background {
-            RoundedRectangle(cornerRadius: Layout.cornerRadius, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .shadow(color: .black.opacity(0.12), radius: 16, x: 0, y: 6)
-        }
-        .overlay {
-            // A hairline edge, brighter while the card can be dragged (Option held).
-            RoundedRectangle(cornerRadius: Layout.cornerRadius, style: .continuous)
-                .strokeBorder(Color.primary.opacity(model.isMovable ? 0.28 : 0.07),
-                              lineWidth: model.isMovable ? 1 : 0.5)
-        }
-        .fontDesign(.rounded)
+        .padding(Layout.cardPadding)
         .animation(reduceMotion ? nil : Animation.spring(response: 0.55, dampingFraction: 0.86), value: model.snapshot)
-        .animation(.easeInOut(duration: 0.2), value: model.isMovable)
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "memorychip")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Palette.color(for: .calm))
+                .frame(width: 22, height: 22)
+                .background(Palette.color(for: .calm).opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
+                .accessibilityHidden(true)
+            Text("RAMDeck")
+                .font(.rounded(14, .semibold))
+                .accessibilityAddTraits(.isHeader)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.trailing, 60)
+        .frame(height: Layout.headerHeight)
+    }
+
+    @ViewBuilder private func summary(for snapshot: MemorySnapshot) -> some View {
+        switch model.appearance.chartStyle {
+        case .ring:
+            RingGauge(summary: snapshot.summary, pressure: snapshot.pressure)
+        case .stacked:
+            StackedMemoryChart(summary: snapshot.summary, apps: snapshot.apps)
+        case .ranked:
+            RankedMemoryChart(summary: snapshot.summary, pressure: snapshot.pressure)
+        }
     }
 }
 
@@ -77,13 +127,16 @@ struct RingGauge: View {
             .padding(lineWidth / 2)   // the stroke is centred on the path; keep it inside the frame
             .frame(width: diameter, height: diameter)
 
-            Text("\(ByteFormatter.gigabytes(fromBytes: summary.used)) of \(ByteFormatter.gigabytes(fromBytes: summary.total)) used")
-                .font(.rounded(11, .medium))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Text(summary.usedMemoryText)
+                    .font(.rounded(11, .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                PressureIndicator(pressure: pressure)
+            }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(ByteFormatter.gigabytes(fromBytes: summary.available)) available. \(pressure.accessibilityLabel).")
+        .accessibilityLabel("\(ByteFormatter.gigabytes(fromBytes: summary.available)) available. \(summary.usedMemoryText). \(pressure.accessibilityLabel).")
     }
 }
 
@@ -91,28 +144,41 @@ struct RingGauge: View {
 
 struct AppList: View {
     let apps: RankedApps
+    let appearance: WidgetAppearance
     let tint: Color
 
     var body: some View {
-        VStack(spacing: 10) {
-            ForEach(apps.top) { group in
-                AppRow(icon: .group(group.kind), name: group.displayName, detail: nil,
-                       bytes: group.footprintBytes,
-                       fraction: apps.barFraction(for: group.footprintBytes), tint: tint)
-                    .transition(.opacity)
+        VStack(spacing: 0) {
+            ForEach(Array(apps.top.enumerated()), id: \.element.id) { index, group in
+                row(icon: .group(group.kind), name: group.displayName, detail: nil,
+                    bytes: group.footprintBytes,
+                    segmentColor: Palette.appSegment(at: index),
+                    isLast: index == apps.top.count - 1 && apps.other == nil)
             }
             if let other = apps.other {
-                AppRow(icon: .other, name: "Other",
-                       detail: other.appCount == 1 ? "1 app" : "\(other.appCount) apps",
-                       bytes: other.footprintBytes,
-                       fraction: apps.barFraction(for: other.footprintBytes), tint: tint)
-                    .transition(.opacity)
+                row(icon: .other, name: "Other",
+                    detail: other.appCount == 1 ? "1 app" : "\(other.appCount) apps",
+                    bytes: other.footprintBytes, segmentColor: Palette.otherSegment, isLast: true)
+            } else if apps.top.isEmpty {
+                Text("No app memory reported")
+                    .font(.rounded(12))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: Layout.rowHeight(appearance: appearance))
             }
         }
     }
+
+    private func row(icon: AppRow.Icon, name: String, detail: String?, bytes: UInt64,
+                     segmentColor: Color, isLast: Bool) -> some View {
+        AppRow(icon: icon, name: name, detail: detail, bytes: bytes,
+               fraction: apps.barFraction(for: bytes), tint: tint, segmentColor: segmentColor,
+               style: appearance.chartStyle, isLast: isLast)
+            .frame(height: Layout.rowHeight(appearance: appearance))
+            .transition(.opacity)
+    }
 }
 
-/// Icon, name, size, and a capsule bar scaled to the largest row.
 struct AppRow: View {
     enum Icon {
         case group(AppGroup.Kind)
@@ -125,35 +191,96 @@ struct AppRow: View {
     let bytes: UInt64
     let fraction: Double
     let tint: Color
+    let segmentColor: Color
+    let style: WidgetChartStyle
+    let isLast: Bool
 
     var body: some View {
-        HStack(spacing: 10) {
-            RowIcon(icon: icon)
-                .frame(width: 22, height: 22)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(name)
-                        .font(.rounded(13, .medium))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if let detail {
-                        Text(detail)
-                            .font(.rounded(11))
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 8)
-                    Text(ByteFormatter.string(fromBytes: bytes))
-                        .font(.rounded(12, .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                }
-                CapsuleBar(fraction: fraction, tint: tint)
+        Group {
+            switch style {
+            case .ring:
+                ringRow
+            case .stacked:
+                stackedRow
+            case .ranked:
+                rankedRow
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(name), \(ByteFormatter.string(fromBytes: bytes))")
+        .accessibilityLabel([name, detail, byteLabel].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    private var byteLabel: String { ByteFormatter.string(fromBytes: bytes) }
+
+    private var barTint: Color {
+        if case .other = icon { return .secondary }
+        return tint
+    }
+
+    private var ringRow: some View {
+        HStack(spacing: 10) {
+            RowIcon(icon: icon)
+                .frame(width: 22, height: 22)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    nameLabel(size: 13)
+                    Spacer(minLength: 8)
+                    usageLabel(weight: .medium)
+                        .foregroundStyle(.secondary)
+                }
+                CapsuleBar(fraction: fraction, tint: barTint)
+            }
+        }
+    }
+
+    private var stackedRow: some View {
+        HStack(spacing: 8) {
+            ChartSwatch(tint: segmentColor)
+            nameLabel(size: 12)
+            Spacer(minLength: 6)
+            usageLabel(weight: .medium)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var rankedRow: some View {
+        HStack(spacing: 8) {
+            Text(byteLabel)
+                .font(.rounded(12, .semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(width: 52, alignment: .leading)
+            nameLabel(size: 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            CapsuleBar(fraction: fraction, tint: barTint)
+                .frame(width: 60)
+        }
+        .frame(maxHeight: .infinity)
+        .overlay(alignment: .bottom) {
+            if !isLast { CardRule(opacity: 0.06) }
+        }
+    }
+
+    private func nameLabel(size: CGFloat) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(name)
+                .font(.rounded(size, .medium))
+            if let detail {
+                Text(detail)
+                    .font(.rounded(10))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+        }
+        .lineLimit(1)
+    }
+
+    private func usageLabel(weight: Font.Weight) -> some View {
+        Text(byteLabel)
+            .font(.rounded(12, weight))
+            .monospacedDigit()
+            .fixedSize()
     }
 }
 
@@ -192,18 +319,33 @@ struct RowIcon: View {
 struct CapsuleBar: View {
     let fraction: Double
     let tint: Color
+    var height: CGFloat = 5
 
     var body: some View {
         GeometryReader { proxy in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.primary.opacity(0.07))
-                Capsule()
-                    .fill(tint.opacity(0.6))
-                    // Never shorter than a dot, so tiny apps still read as a bar.
-                    .frame(width: max(proxy.size.height, proxy.size.width * fraction))
+                if fraction > 0 {
+                    Capsule()
+                        .fill(tint.opacity(0.72))
+                        // Keep a visible mark for the smallest nonzero footprints.
+                        .frame(width: min(proxy.size.width, max(proxy.size.height, proxy.size.width * fraction)))
+                }
             }
         }
-        .frame(height: 5)
+        .frame(height: height)
+        .accessibilityHidden(true)
+    }
+}
+
+struct CardRule: View {
+    var opacity: Double = 0.12
+
+    var body: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(opacity))
+            .frame(height: 1)
+            .accessibilityHidden(true)
     }
 }
 
@@ -214,17 +356,26 @@ struct FooterStats: View {
     let summary: MemorySummary
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: 0) {
             if summary.showsSwap {
                 stat("Swap", summary.swapUsed)
+                statDivider
             }
             stat("Compressed", summary.compressed)
+            statDivider
             stat("Cached", summary.cached)
         }
     }
 
+    private var statDivider: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(0.08))
+            .frame(width: 1, height: 22)
+            .accessibilityHidden(true)
+    }
+
     private func stat(_ label: String, _ bytes: UInt64) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(spacing: 1) {
             Text(ByteFormatter.string(fromBytes: bytes))
                 .font(.rounded(12, .semibold))
                 .monospacedDigit()
@@ -232,7 +383,7 @@ struct FooterStats: View {
                 .font(.rounded(10.5, .medium))
                 .foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
     }
 }

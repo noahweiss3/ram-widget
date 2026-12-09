@@ -1,7 +1,33 @@
 #if os(macOS)
 import AppKit
 
-/// The few settings RAMDeck remembers, all in `UserDefaults.standard`.
+enum WidgetChartStyle: String, CaseIterable {
+    case ring
+    case stacked
+    case ranked
+}
+
+struct WidgetAppearance: Equatable {
+    static let appCountRange = 1...10
+
+    var chartStyle: WidgetChartStyle
+    var appCount: Int {
+        didSet { appCount = Self.clampedAppCount(appCount) }
+    }
+    var showsFooterStats: Bool
+
+    init(chartStyle: WidgetChartStyle = .ring, appCount: Int = 8, showsFooterStats: Bool = true) {
+        self.chartStyle = chartStyle
+        self.appCount = Self.clampedAppCount(appCount)
+        self.showsFooterStats = showsFooterStats
+    }
+
+    private static func clampedAppCount(_ count: Int) -> Int {
+        min(appCountRange.upperBound, max(appCountRange.lowerBound, count))
+    }
+}
+
+/// The settings RAMDeck remembers across launches.
 enum Preferences {
     private static let defaults = UserDefaults.standard
 
@@ -9,6 +35,9 @@ enum Preferences {
         static let widgetOrigin = "widgetTopLeft"   // [x, y] of the panel's top-left corner
         static let isLocked = "positionLocked"
         static let isWidgetVisible = "widgetVisible"
+        static let chartStyle = "widgetChartStyle"
+        static let appCount = "widgetAppCount"
+        static let showsFooterStats = "widgetShowsFooterStats"
     }
 
     /// Top-left corner of the panel in screen coordinates, or `nil` before the first move.
@@ -38,6 +67,22 @@ enum Preferences {
     static var isWidgetVisible: Bool {
         get { defaults.object(forKey: Key.isWidgetVisible) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Key.isWidgetVisible) }
+    }
+
+    static func loadAppearance(from defaults: UserDefaults) -> WidgetAppearance {
+        let fallback = WidgetAppearance()
+        return WidgetAppearance(
+            chartStyle: defaults.string(forKey: Key.chartStyle).flatMap(WidgetChartStyle.init(rawValue:))
+                ?? fallback.chartStyle,
+            appCount: defaults.object(forKey: Key.appCount) as? Int ?? fallback.appCount,
+            showsFooterStats: defaults.object(forKey: Key.showsFooterStats) as? Bool ?? fallback.showsFooterStats
+        )
+    }
+
+    static func saveAppearance(_ appearance: WidgetAppearance, to defaults: UserDefaults) {
+        defaults.set(appearance.chartStyle.rawValue, forKey: Key.chartStyle)
+        defaults.set(appearance.appCount, forKey: Key.appCount)
+        defaults.set(appearance.showsFooterStats, forKey: Key.showsFooterStats)
     }
 }
 #endif

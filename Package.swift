@@ -25,6 +25,10 @@ let package = Package(
             name: "RAMCoreTests",
             dependencies: ["RAMCore"]
         ),
+        .testTarget(
+            name: "RAMDeckAppTests",
+            dependencies: ["RAMDeckApp"]
+        ),
     ],
     // Swift 5 language mode keeps the AppKit glue free of strict-concurrency
     // churn across SDK versions. RAMCore is Sendable-clean regardless.

@@ -1,42 +1,57 @@
 # RAMDeck
 
-A calm little macOS desktop widget that shows how much memory you have left and which apps are using it.
+RAMDeck is a macOS desktop widget that shows available memory and the apps using it, updated live.
 
-RAMDeck sits on your wallpaper, under your windows, on every Space. At the top, a soft ring shows overall
-memory use and how much is **available**. Below it are the eight hungriest apps as quiet capsule bars, with every
-helper process folded into the app it belongs to: all of Chrome's renderers count as "Google Chrome",
-and VS Code's plugin hosts count as "Visual Studio Code". A small footer shows swap, compressed and cached memory.
+![macOS 13 or later](https://img.shields.io/badge/macOS-13%2B-blue) ![Swift 6](https://img.shields.io/badge/Swift-6-orange) ![License MIT](https://img.shields.io/badge/license-MIT-green)
 
-## What it shows
+![RAMDeck desktop widget showing its memory charts and Appearance settings](docs/ramdeck-demo.gif)
 
-| Area | Contents |
-|---|---|
-| Ring | Memory in use out of total RAM. Green, amber or red follows macOS memory pressure (normal / warning / critical). The centre shows how much is available. |
-| Apps | Top 8 apps by memory, with their real icons, then one "Other" row for the rest. Helpers, XPC services and login items are counted under their parent `.app`. |
-| Footer | Swap used (hidden when zero), compressed memory and cached files. |
+The demo uses sample data. RAMDeck sits above your wallpaper and below your windows on every Space, with no Dock icon.
 
-It refreshes every 2 seconds and stops sampling while it's hidden or the displays are asleep.
+## Quick start
 
-**Moving it:** hold **⌥ Option** and drag the card. The position is remembered. Choose **Lock Position** in the
-menu bar item to stop it moving at all.
-
-**Menu bar** (the memory chip icon): Show/Hide Widget, Lock/Unlock Position, Launch at Login, Quit.
-RAMDeck has no Dock icon.
-
-## Building on macOS
-
-Requirements: macOS 13 Ventura or later, Swift 6 toolchain (Xcode 16 or later, or the matching Command Line Tools).
+You'll need macOS 13 Ventura or later and a Swift 6 toolchain, such as Xcode 16 or later or matching Command Line Tools. Build and install from source. Quit any older RAMDeck instance before replacing it.
 
 ```sh
 git clone https://github.com/noahweiss3/ram-widget.git
 cd ram-widget
-
-swift build -c release          # builds .build/release/RAMDeck
-swift test                      # runs the RAMCore unit tests
+scripts/bundle.sh
+mv RAMDeck.app /Applications/
+open /Applications/RAMDeck.app
 ```
 
-If `swift test` reports that it cannot find `Testing` with the standalone Apple Command Line Tools,
-point Swift at the framework and runtime bundled with the tools:
+The bundle is ad-hoc signed. Put it in its final location before enabling Launch at Login. For a universal arm64 and x86_64 build, pass `--universal` to `scripts/bundle.sh` with full Xcode installed. Use `--output DIR` to choose a destination or `SIGN_IDENTITY="Developer ID Application: …"` to sign with your certificate.
+
+## Make it yours
+
+Click the **gear** to open Appearance. Changes appear immediately and are saved for your next launch.
+
+- Choose **Ring**, **Stacked Bar**, or **Compact Ranked Bars**. Ring is the default.
+- Show 1–10 top apps. The default is 8, and remaining apps are grouped into **Other**.
+- Show or hide the footer with swap, compressed memory, and cached files. Swap appears when it is in use.
+
+Click **Memory Breakdown** to collapse or expand the app list. The summary and any enabled footer stats stay visible. The summary shows used and available memory, with a color based on macOS memory pressure.
+
+Hold **⌥ Option** and drag the card to move it. Your position is remembered. The **ellipsis menu** contains Lock Position, Hide Widget, Launch at Login, and Quit. When the widget is hidden, click the memory chip in the menu bar to bring it back. The chip disappears while the widget is visible.
+
+RAMDeck samples memory every two seconds and pauses sampling while hidden or when displays are asleep. To preview fixed sample data, run `.build/release/RAMDeck --demo` after building, or `swift run RAMDeck --demo`.
+
+## How memory is measured
+
+Each app's number is the sum of its processes' physical footprints, including helper processes grouped under their parent app. Physical footprint includes charged compressed memory and avoids some of the double counting that makes resident set size (RSS) misleading. Processes macOS does not allow RAMDeck to inspect are omitted.
+
+System used memory is app memory plus wired and compressed memory. Cached memory includes file-backed and purgeable pages, and available memory is total minus used. App footprints can overlap, so the Stacked Bar is an estimated composition. When summed footprints exceed system used memory, segment widths are scaled to fit. Displayed app numbers remain the reported footprints.
+
+## Development
+
+```sh
+swift build -c release
+swift test
+```
+
+Check the final test summary for the result. Swift 6.3 has a [reported test runner early-exit issue](https://github.com/swiftlang/swift/issues/91716).
+
+If standalone Apple Command Line Tools cannot find `Testing`, point Swift at the bundled framework and runtime.
 
 ```sh
 RAMDECK_CLT=/Library/Developer/CommandLineTools/Library/Developer
@@ -46,79 +61,7 @@ swift test \
   -Xlinker -rpath -Xlinker "$RAMDECK_CLT/usr/lib"
 ```
 
-### Making the .app
-
-A bare binary runs fine (`.build/release/RAMDeck`), but Launch at Login needs a real app bundle. The script does it all:
-
-```sh
-scripts/bundle.sh               # → ./RAMDeck.app (ad-hoc signed)
-open RAMDeck.app
-mv RAMDeck.app /Applications/   # recommended before enabling Launch at Login
-```
-
-Options: `--universal` builds arm64 + x86_64 (needs full Xcode), `--output DIR` picks the destination, and
-`SIGN_IDENTITY="Developer ID Application: …"` signs with your certificate instead of ad-hoc.
-
-If you'd rather do it by hand, an app bundle is just this layout:
-
-```
-RAMDeck.app/
-└── Contents/
-    ├── Info.plist        ← Support/Info.plist (CFBundleExecutable=RAMDeck, LSUIElement=true)
-    └── MacOS/
-        └── RAMDeck       ← .build/release/RAMDeck
-```
-
-`LSUIElement = true` in `Info.plist` makes RAMDeck an agent app: no Dock icon and no app menu, only the menu bar item.
-The app also calls `NSApp.setActivationPolicy(.accessory)` so `swift run` behaves the same way.
-
-Want to see it without your real numbers? `RAMDeck --demo` (or `swift run RAMDeck --demo`) shows a fixed sample of a 16 GB Mac.
-
-## Why "footprint" and not RSS
-
-RAMDeck reports each process's **physical footprint** (`ri_phys_footprint` from `proc_pid_rusage`), the same number
-Activity Monitor shows in its Memory column. Resident set size (RSS) is misleading on macOS:
-
-- it counts shared pages (frameworks, the dyld shared cache) in full for every process that maps them, so adding up RSS
-  across Chrome's twenty helpers counts the same memory many times over;
-- it leaves out memory that has been compressed, so a process can look small just because macOS squeezed it;
-- it includes clean file-backed pages that the system can drop at any moment.
-
-Footprint counts what a process is actually responsible for: its dirty private memory, including the compressed
-part, plus things like IOKit and GPU allocations charged to it. That's what grows when an app leaks, and it's what
-adds up sensibly when we group helpers into one app.
-
-System totals follow Activity Monitor too: *used* = app memory + wired + compressed, *cached* = file-backed + purgeable,
-and *available* = total − used.
-
-## Project layout
-
-```
-Package.swift
-Sources/
-  RAMCore/          Pure Swift, no Foundation, no Darwin. All the logic, fully unit-tested.
-    AppGrouper        process list → one group per app (outermost .app wins, name fallbacks for helpers)
-    MemorySummary     vm_statistics64-style counters → total / used / cached / available / compressed / swap
-    TopNRanker        top N + "Other", stable order for ties
-    ByteFormatter     "812 MB", "3.4 GB"
-    PressureLevel     kern.memorystatus_vm_pressure_level → normal / warning / critical → color role
-    MemorySource      the protocol the app reads from; FakeMemorySource for tests, previews and --demo
-  RAMDeckApp/       macOS only (#if os(macOS)): AppKit panel, menu bar item, SwiftUI views,
-                    DarwinMemorySource (the proc_pid_rusage / host_statistics64 / sysctl calls)
-Tests/RAMCoreTests/ Swift Testing suite for RAMCore
-Support/Info.plist  bundle metadata used by scripts/bundle.sh
-scripts/bundle.sh   release build → RAMDeck.app
-docs/API-REVIEW.md  every Darwin/AppKit call used, and why its signature is believed correct
-```
-
-RAMCore builds and tests on Linux as well as macOS (`swift build && swift test`). On Linux the `RAMDeck`
-executable builds as a stub that prints a message.
-
-## Verified on macOS
-
-RAMDeck has been built, packaged, and run on an Apple silicon Mac. The widget supports wallpaper
-blur and Option-drag, and the ring changed from amber to green as macOS memory pressure returned
-to normal. All 46 RAMCore tests passed using the standalone Command Line Tools.
+`Sources/RAMCore` contains the platform-independent memory calculations and grouping logic. `Sources/RAMDeckApp` contains the macOS interface and data source. RAMCore also builds and tests on Linux with `swift build && swift test`. The RAMDeck executable is a stub there. See [the API review](docs/API-REVIEW.md) for the Darwin and AppKit calls.
 
 ## License
 

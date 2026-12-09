@@ -2,10 +2,9 @@
 import AppKit
 import RAMCore
 
-/// Wires the three pieces together: the data model, the desktop panel and the menu bar item.
+/// Wires the data model, desktop panel and settings menu together.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var model: WidgetModel?
     private var panelController: PanelController?
     private var menuController: StatusMenuController?
 
@@ -17,7 +16,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let model = WidgetModel(source: source)
         let panelController = PanelController(model: model)
-        self.model = model
         self.panelController = panelController
         self.menuController = StatusMenuController(panelController: panelController)
 
@@ -27,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        model?.stop()
+        panelController?.stop()
     }
 }
 #endif

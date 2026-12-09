@@ -2,20 +2,19 @@
 import AppKit
 import ServiceManagement
 
-/// The menu bar item: Show/Hide, Lock/Unlock, Launch at Login, Quit.
+/// Owns the desktop settings menu and the recovery button that appears while the widget is hidden.
 @MainActor
 final class StatusMenuController: NSObject, NSMenuDelegate {
     private let statusItem: NSStatusItem
     private let panelController: PanelController
+    private let menu = NSMenu()
 
-    private let visibilityItem: NSMenuItem
     private let lockItem: NSMenuItem
     private let hintItem: NSMenuItem
     private let loginItem: NSMenuItem
 
     init(panelController: PanelController) {
         self.panelController = panelController
-        visibilityItem = NSMenuItem(title: "Hide Widget", action: nil, keyEquivalent: "")
         lockItem = NSMenuItem(title: "Lock Position", action: nil, keyEquivalent: "")
         hintItem = NSMenuItem(title: "Hold ⌥ Option and drag to move", action: nil, keyEquivalent: "")
         loginItem = NSMenuItem(title: "Launch at Login", action: nil, keyEquivalent: "")
@@ -23,51 +22,63 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         super.init()
 
         if let button = statusItem.button {
-            let image = NSImage(systemSymbolName: "memorychip", accessibilityDescription: "RAMDeck")
+            let image = NSImage(systemSymbolName: "memorychip", accessibilityDescription: "Show Widget")
             image?.isTemplate = true
             button.image = image
-            button.toolTip = "RAMDeck"
+            button.toolTip = "Show Widget"
+            button.setAccessibilityLabel("Show Widget")
+            button.target = self
+            button.action = #selector(showWidget)
         }
+        statusItem.isVisible = !Preferences.isWidgetVisible
+        panelController.onVisibilityChanged = { [weak self] isVisible in
+            self?.statusItem.isVisible = !isVisible
+        }
+        panelController.settingsButton.target = self
+        panelController.settingsButton.action = #selector(showSettings(_:))
 
-        visibilityItem.action = #selector(toggleVisibility)
+        let hideItem = NSMenuItem(title: "Hide Widget", action: #selector(hideWidget), keyEquivalent: "")
         lockItem.action = #selector(toggleLock)
         loginItem.action = #selector(toggleLaunchAtLogin)
-        for item in [visibilityItem, lockItem, loginItem] { item.target = self }
+        for item in [hideItem, lockItem, loginItem] { item.target = self }
         hintItem.isEnabled = false   // greyed-out help text
 
-        let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self
-        menu.addItem(visibilityItem)
+        menu.addItem(hideItem)
         menu.addItem(.separator())
         menu.addItem(lockItem)
         menu.addItem(hintItem)
         menu.addItem(.separator())
         menu.addItem(loginItem)
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit RAMDeck", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-        statusItem.menu = menu
+        let quitItem = NSMenuItem(title: "Quit RAMDeck", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        quitItem.target = NSApp
+        menu.addItem(quitItem)
     }
 
     /// Refresh titles and check marks each time the menu opens.
     func menuNeedsUpdate(_ menu: NSMenu) {
-        visibilityItem.title = panelController.isVisible ? "Hide Widget" : "Show Widget"
-
         let locked = panelController.isPositionLocked
         lockItem.title = locked ? "Unlock Position" : "Lock Position"
-        hintItem.isHidden = locked || !panelController.isVisible
+        hintItem.isHidden = locked
 
         // SMAppService only works for a real .app bundle (not `swift run`).
         loginItem.isEnabled = LaunchAtLogin.isAvailable
         loginItem.state = LaunchAtLogin.isEnabled ? .on : .off
     }
 
-    @objc private func toggleVisibility() {
-        if panelController.isVisible {
-            panelController.hide()
-        } else {
-            panelController.show()
-        }
+    @objc private func showSettings(_ sender: NSButton) {
+        let anchor = NSPoint(x: sender.bounds.minX, y: sender.bounds.minY)
+        menu.popUp(positioning: nil, at: anchor, in: sender)
+    }
+
+    @objc private func hideWidget() {
+        panelController.hide()
+    }
+
+    @objc private func showWidget() {
+        panelController.show()
     }
 
     @objc private func toggleLock() {
