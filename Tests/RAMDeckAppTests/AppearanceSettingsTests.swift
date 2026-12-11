@@ -33,6 +33,7 @@ struct AppearanceSettingsTests {
             settingsWindows().forEach { $0.close() }
             controller.hide()
             controller.panel.close()
+            settleAppKitEvents()
         }
         try #require(await waitUntil { model.snapshot != nil }, "The demo widget must have memory data")
         let panel = controller.panel
@@ -46,8 +47,7 @@ struct AppearanceSettingsTests {
         #expect(content.hitTest(gear.convert(gearCenter, to: content.superview)) === gear,
                 "An ordinary pointer click must reach the Appearance settings gear")
 
-        gear.performClick(nil)
-        let visibleWindow = settingsWindows().first(where: \.isVisible)
+        let visibleWindow = openSettings(with: gear, from: settingsWindows)
         let window = try #require(visibleWindow,
                                   "The gear must open a native settings window directly")
         let settings = try #require(window.contentView)
@@ -88,34 +88,61 @@ struct AppearanceSettingsTests {
 
         let frameWithFooter = panel.frame
         footer.performClick(nil)
+        settleAppKitEvents()
         try #require(await waitUntil { panel.frame.height < frameWithFooter.height },
                      "Disabling the footer should remove its space from the widget")
         let savedFrame = panel.frame
         expectSameTopLeft(savedFrame, initialFrame)
 
         window.close()
+        settleAppKitEvents()
         #expect(settingsWindows().allSatisfy { !$0.isVisible })
-        gear.performClick(nil)
-        let reopenedWindow = settingsWindows().first(where: \.isVisible)
+        let reopenedWindow = openSettings(with: gear, from: settingsWindows)
         try expectSavedControls(in: #require(reopenedWindow))
 
         settingsWindows().forEach { $0.close() }
         controller.hide()
+        settleAppKitEvents()
         let relaunchedModel = WidgetModel(source: FakeMemorySource.demo())
         let relaunched = PanelController(model: relaunchedModel)
         relaunched.show()
         defer {
             relaunched.hide()
             relaunched.panel.close()
+            settleAppKitEvents()
         }
         try #require(await waitUntil { relaunchedModel.snapshot != nil })
         #expect(await waitUntil { abs(relaunched.panel.frame.height - savedFrame.height) <= 0.5 },
                 "A fresh widget should use the saved appearance")
         let relaunchedContent = try #require(relaunched.panel.contentView)
         let relaunchedGear: NSButton = try #require(control(in: relaunchedContent, id: "widget-appearance"))
-        relaunchedGear.performClick(nil)
-        let relaunchedWindow = settingsWindows().first(where: \.isVisible)
+        let relaunchedWindow = openSettings(with: relaunchedGear, from: settingsWindows)
         try expectSavedControls(in: #require(relaunchedWindow))
+    }
+
+    /// Clicks a gear and returns the settings window it shows.
+    private func openSettings(with gear: NSButton, from settingsWindows: () -> [NSWindow]) -> NSWindow? {
+        gear.performClick(nil)
+        settleAppKitEvents()
+        return settingsWindows().first(where: \.isVisible)
+    }
+
+    /// Handles the window-server events that showing, keying and closing windows produce, as
+    /// `NSApplication.run` would. There is no AppKit event loop in a test process: when such an event
+    /// arrives while the main thread idles in Swift's main executor, AppKit stops the main run loop
+    /// to wake its (absent) event loop, and since Swift 6.2 that ends the whole test process with
+    /// status 0 (swiftlang/swift#91716). Waiting for events here keeps those wake-ups inside AppKit.
+    /// Window-server events trail the change that caused them by 100-150 ms, so wait for a quiet spell.
+    private func settleAppKitEvents(quietFor quiet: TimeInterval = 0.3) {
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline,
+              let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(quiet),
+                                          inMode: .default, dequeue: true) {
+            // Deliver window and system bookkeeping; ignore stray input from whoever is at the Mac.
+            if [.appKitDefined, .systemDefined, .applicationDefined].contains(event.type) {
+                NSApp.sendEvent(event)
+            }
+        }
     }
 
     private func expectSavedControls(in window: NSWindow) throws {
@@ -150,7 +177,9 @@ struct AppearanceSettingsTests {
         let deadline = Date().addingTimeInterval(3)
         repeat {
             if condition() { return true }
-            try? await Task.sleep(nanoseconds: 20_000_000)
+            settleAppKitEvents(quietFor: 0.02)
+            if condition() { return true }
+            await Task.yield()
         } while Date() < deadline
         return condition()
     }

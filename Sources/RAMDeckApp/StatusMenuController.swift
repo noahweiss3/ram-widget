@@ -13,6 +13,13 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     private let hintItem: NSMenuItem
     private let loginItem: NSMenuItem
 
+    /// Shows the settings menu under the gear. AppKit calls `menuNeedsUpdate(_:)` as the menu opens.
+    /// Tests replace this so they never enter AppKit's modal menu-tracking loop.
+    var presentMenu: (NSMenu, NSButton) -> Void = { menu, button in
+        let anchor = NSPoint(x: button.bounds.minX, y: button.bounds.minY)
+        menu.popUp(positioning: nil, at: anchor, in: button)
+    }
+
     init(panelController: PanelController) {
         self.panelController = panelController
         lockItem = NSMenuItem(title: "Lock Position", action: nil, keyEquivalent: "")
@@ -69,8 +76,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     }
 
     @objc private func showSettings(_ sender: NSButton) {
-        let anchor = NSPoint(x: sender.bounds.minX, y: sender.bounds.minY)
-        menu.popUp(positioning: nil, at: anchor, in: sender)
+        presentMenu(menu, sender)
     }
 
     @objc private func hideWidget() {
